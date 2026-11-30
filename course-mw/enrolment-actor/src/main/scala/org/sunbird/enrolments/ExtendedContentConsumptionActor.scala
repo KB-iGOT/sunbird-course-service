@@ -45,6 +45,7 @@ class ExtendedContentConsumptionActor @Inject() extends BaseEnrolmentActor {
   private val COMPLETED_STATUS = 2
   private val CURRENT_SCORE_KEY = "currentScore"
   private val MINIMUM_PASS_PERCENTAGE_KEY = "minimumPassPercentage"
+  private val ASSESSMENT_ID_KEY = "assessmentId"
 
   override def onReceive(request: Request): Unit = {
     Util.initializeContext(request, TelemetryEnvKey.BATCH, this.getClass.getName)
@@ -808,10 +809,11 @@ class ExtendedContentConsumptionActor @Inject() extends BaseEnrolmentActor {
       configuredCategory.split(",").map(_.trim).filter(StringUtils.isNotBlank).exists(_.equalsIgnoreCase(courseCategory))
   }
 
-  /** The single `{assessmentId -> scores}` entry this request carries, or None. */
+  /** Extracts (assessmentId, flatScoresMap) from the flat additionalProperties payload.
+   *  Payload shape: {assessmentId: "do_xxx", currentScore: 66.6, minimumPassPercentage: 50} */
   private def extractIncomingAssessment(incomingAdditionalProperties: java.util.Map[String, AnyRef]): Option[(String, java.util.Map[String, AnyRef])] = {
     if (MapUtils.isEmpty(incomingAdditionalProperties)) None
-    else incomingAdditionalProperties.entrySet().headOption.map(e => (e.getKey, e.getValue.asInstanceOf[java.util.Map[String, AnyRef]]))
+    else Option(incomingAdditionalProperties.get(ASSESSMENT_ID_KEY)).map(_.asInstanceOf[String]).filter(StringUtils.isNotBlank).map(id => (id, incomingAdditionalProperties))
   }
 
   /** bestScore already stored in existingContent.progressdetails, or 0 if absent. */
@@ -872,7 +874,7 @@ class ExtendedContentConsumptionActor @Inject() extends BaseEnrolmentActor {
                                                 userId: String, courseId: String, batchId: String, contentId: String, language: String): Unit = {
     val storedBestScore = readStoredBestScore(existingContent)
     val incomingAssessmentOpt = extractIncomingAssessment(incomingAdditionalProperties)
-    val incomingBestScore = incomingAssessmentOpt.flatMap(e => Option(e._2.get(JsonKey.BEST_SCORE)).map(_.asInstanceOf[Number].floatValue())).getOrElse(0.0f)
+    val incomingBestScore = incomingAssessmentOpt.flatMap(e => Option(e._2.get(CURRENT_SCORE_KEY)).map(_.asInstanceOf[Number].floatValue())).getOrElse(0.0f)
     val mergedBestScore = Math.max(storedBestScore, incomingBestScore)
     val hasBestScore = mergedBestScore > 0
     val existingContentStatus = Option(existingContent.get(JsonKey.STATUS).asInstanceOf[Number]).map(_.intValue()).getOrElse(0)
