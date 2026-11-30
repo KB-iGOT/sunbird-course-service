@@ -896,7 +896,12 @@ class ExtendedContentConsumptionActor @Inject() extends BaseEnrolmentActor {
     } else {
       logger.info(requestContext, "processBestScoreAwareConsumption: path=normal, " + correlation + ", hasBestScore: " + hasBestScore + ", mergedBestScore: " + mergedBestScore)
       val built = CassandraUtil.changeCassandraColumnMapping(processContentConsumption(inputContent, existingContent, userId))
-      if (hasBestScore) built.put(PROGRESS_DETAILS_COLUMN, mergeBestScoreIntoProgressDetails(built.get(PROGRESS_DETAILS_COLUMN).asInstanceOf[String], mergedBestScore))
+      if (hasBestScore) {
+        val baseProgressDetails = Option(built.get(PROGRESS_DETAILS_COLUMN).asInstanceOf[String])
+          .orElse(Option(existingContent.get(PROGRESS_DETAILS_COLUMN).asInstanceOf[String]))
+          .orNull
+        built.put(PROGRESS_DETAILS_COLUMN, mergeBestScoreIntoProgressDetails(baseProgressDetails, mergedBestScore))
+      }
       built
     }
     val updatedContentList: List[java.util.Map[String, AnyRef]] = List(updatedContent)
