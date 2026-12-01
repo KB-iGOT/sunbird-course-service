@@ -876,7 +876,7 @@ class ExtendedContentConsumptionActor @Inject() extends BaseEnrolmentActor {
     val incomingAssessmentOpt = extractIncomingAssessment(incomingAdditionalProperties)
     val incomingBestScore = incomingAssessmentOpt.flatMap(e => Option(e._2.get(CURRENT_SCORE_KEY)).map(_.asInstanceOf[Number].floatValue())).getOrElse(0.0f)
     val mergedBestScore = Math.max(storedBestScore, incomingBestScore)
-    val hasBestScore = mergedBestScore > 0
+    val hasBestScore = incomingAssessmentOpt.isDefined
     val existingContentStatus = Option(existingContent.get(JsonKey.STATUS).asInstanceOf[Number]).map(_.intValue()).getOrElse(0)
     val isAlreadyCompleted = existingContentStatus == COMPLETED_STATUS
     val assessmentId = incomingAssessmentOpt.map(_._1).getOrElse("none")
