@@ -1396,5 +1396,6 @@ public final class JsonKey {
   public static final String EVENT_NOT_GENERATED_PROPERLY = "Event is not generated properly.";
   public static final String INVALID_TOPIC_ID = "Invalid topic id.";
   public static final String BEST_SCORE_CATEGORY_CONFIG = "best_score_comprehensive_assessment_category";
+  public static final String BEST_SCORE = "bestScore";
   private JsonKey() {}
 }

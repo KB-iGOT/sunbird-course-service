@@ -41,6 +41,11 @@ class ExtendedContentConsumptionActor @Inject() extends BaseEnrolmentActor {
   val dateFormatter = ProjectUtil.getDateFormatter
   val jsonFields = Set[String]("progressdetails")
   val ADDITIONAL_PROPERTIES_COLUMN = "additionalproperties"
+  private val PROGRESS_DETAILS_COLUMN = "progressdetails"
+  private val COMPLETED_STATUS = 2
+  private val CURRENT_SCORE_KEY = "currentScore"
+  private val MINIMUM_PASS_PERCENTAGE_KEY = "minimumPassPercentage"
+  private val ASSESSMENT_ID_KEY = "assessmentId"
 
   override def onReceive(request: Request): Unit = {
     Util.initializeContext(request, TelemetryEnvKey.BATCH, this.getClass.getName)
@@ -449,19 +454,20 @@ class ExtendedContentConsumptionActor @Inject() extends BaseEnrolmentActor {
             val incomingAdditionalProperties = inputContent.remove(JsonKey.ADDITIONAL_PROPERTIES).asInstanceOf[java.util.Map[String, AnyRef]]
             val existingContents = getContentsConsumption(userId, courseId, contentIds, batchId, language, requestContext).groupBy(x => x.get("contentId").asInstanceOf[String]).map(e => e._1 -> e._2.toList.head).toMap
             val existingContent = existingContents.getOrElse(contentId, new java.util.HashMap[String, AnyRef])
-            val updatedContent = CassandraUtil.changeCassandraColumnMapping(processContentConsumption(inputContent, existingContent, userId))
-            val updatedContentList: List[java.util.Map[String, AnyRef]] = List(updatedContent)
-            val fieldList = List(JsonKey.PRIMARYCATEGORY, JsonKey.PARENT_COLLECTIONS)
-            val contentInfoMap = ContentCacheHandlerV2.getInstance().getContent(courseId)
-            val parentCollectionList = contentInfoMap.get(JsonKey.PARENT_COLLECTIONS).asInstanceOf[java.util.List[String]]
-            pushInstructionEvent(requestContext, userId, batchId, courseId, updatedContentList, contentInfoMap.get(JsonKey.PRIMARYCATEGORY).asInstanceOf[String], parentCollectionList, language)
-            cassandraOperation.batchInsertLogged(requestContext, consumptionDBInfo.getKeySpace, consumptionDBInfo.getTableName, updatedContentList)
-            val updateData = getLatestReadDetails(userId, batchId, updatedContentList.asInstanceOf[List[java.util.Map[String, AnyRef]]])
-            updateData._2.put(JsonKey.RECENT_LANGUAGE, language)
-            val courseCategory = contentInfoMap.get(JsonKey.COURSECATEGORY).asInstanceOf[String]
-            computeAdditionalPropertiesUpdate(requestContext, incomingAdditionalProperties, userId, courseId, batchId, courseCategory)
-              .foreach(updatedAdditionalProperties => updateData._2.put(ADDITIONAL_PROPERTIES_COLUMN, updatedAdditionalProperties))
-            cassandraOperation.updateRecordV2(requestContext, enrolmentDBInfo.getKeySpace, enrolmentDBInfo.getTableName, updateData._1, updateData._2, true)
+            if (isBestScoreCategory(ContentCacheHandlerV2.getInstance().getContent(courseId).get(JsonKey.COURSECATEGORY).asInstanceOf[String])) {
+              processBestScoreAwareConsumption(requestContext, inputContent, existingContent, incomingAdditionalProperties, userId, courseId, batchId, contentId, language)
+            } else {
+              val updatedContent = CassandraUtil.changeCassandraColumnMapping(processContentConsumption(inputContent, existingContent, userId))
+              val updatedContentList: List[java.util.Map[String, AnyRef]] = List(updatedContent)
+              val fieldList = List(JsonKey.PRIMARYCATEGORY, JsonKey.PARENT_COLLECTIONS)
+              val contentInfoMap = ContentCacheHandlerV2.getInstance().getContent(courseId)
+              val parentCollectionList = contentInfoMap.get(JsonKey.PARENT_COLLECTIONS).asInstanceOf[java.util.List[String]]
+              pushInstructionEvent(requestContext, userId, batchId, courseId, updatedContentList, contentInfoMap.get(JsonKey.PRIMARYCATEGORY).asInstanceOf[String], parentCollectionList, language)
+              cassandraOperation.batchInsertLogged(requestContext, consumptionDBInfo.getKeySpace, consumptionDBInfo.getTableName, updatedContentList)
+              val updateData = getLatestReadDetails(userId, batchId, updatedContentList.asInstanceOf[List[java.util.Map[String, AnyRef]]])
+              updateData._2.put(JsonKey.RECENT_LANGUAGE, language)
+              cassandraOperation.updateRecordV2(requestContext, enrolmentDBInfo.getKeySpace, enrolmentDBInfo.getTableName, updateData._1, updateData._2, true)
+            }
           }
         }
       } else {
@@ -793,6 +799,129 @@ class ExtendedContentConsumptionActor @Inject() extends BaseEnrolmentActor {
           + ", minimumPassPercentage: " + minimumPassPercentage)
         Some(existingMap)
       }
+    }
+  }
+
+  /** True when courseCategory is in the comma-separated BEST_SCORE_CATEGORY_CONFIG list. */
+  private def isBestScoreCategory(courseCategory: String): Boolean = {
+    val configuredCategory = ProjectUtil.getConfigValue(JsonKey.BEST_SCORE_CATEGORY_CONFIG)
+    StringUtils.isNotBlank(configuredCategory) && StringUtils.isNotBlank(courseCategory) &&
+      configuredCategory.split(",").map(_.trim).filter(StringUtils.isNotBlank).exists(_.equalsIgnoreCase(courseCategory))
+  }
+
+  /** Extracts (assessmentId, flatScoresMap) from the flat additionalProperties payload.
+   *  Payload shape: {assessmentId: "do_xxx", currentScore: 66.6, minimumPassPercentage: 50} */
+  private def extractIncomingAssessment(incomingAdditionalProperties: java.util.Map[String, AnyRef]): Option[(String, java.util.Map[String, AnyRef])] = {
+    if (MapUtils.isEmpty(incomingAdditionalProperties)) None
+    else Option(incomingAdditionalProperties.get(ASSESSMENT_ID_KEY)).map(_.asInstanceOf[String]).filter(StringUtils.isNotBlank).map(id => (id, incomingAdditionalProperties))
+  }
+
+  /** bestScore already stored in existingContent.progressdetails, or 0 if absent. */
+  private def readStoredBestScore(existingContent: java.util.Map[String, AnyRef]): Float = {
+    val raw = if (MapUtils.isNotEmpty(existingContent)) existingContent.get(PROGRESS_DETAILS_COLUMN).asInstanceOf[String] else null
+    if (StringUtils.isBlank(raw)) 0.0f
+    else {
+      val progressDetailsMap = mapper.readValue(raw, classOf[java.util.Map[String, AnyRef]])
+      Option(progressDetailsMap.get(JsonKey.BEST_SCORE)).map(_.asInstanceOf[Number].floatValue()).getOrElse(0.0f)
+    }
+  }
+
+  /** Adds/overwrites only `bestScore` inside the progressdetails JSON; every other key preserved. */
+  private def mergeBestScoreIntoProgressDetails(baseProgressDetailsJson: String, bestScore: Float): String = {
+    val progressDetailsMap: java.util.Map[String, AnyRef] =
+      if (StringUtils.isNotBlank(baseProgressDetailsJson)) mapper.readValue(baseProgressDetailsJson, classOf[java.util.Map[String, AnyRef]])
+      else new java.util.HashMap[String, AnyRef]()
+    progressDetailsMap.put(JsonKey.BEST_SCORE, bestScore.asInstanceOf[AnyRef])
+    mapper.writeValueAsString(progressDetailsMap)
+  }
+
+  /** Content-consumption write for an already-completed row: only bestScore in progressdetails
+   *  plus the normal access/updated-time bumps; progress/completionpercentage/last_completed_time
+   *  are left out of the map so Cassandra leaves them as is. */
+  private def buildBestScoreOnlyUpdate(inputContent: java.util.Map[String, AnyRef], userId: String, existingContent: java.util.Map[String, AnyRef], bestScore: Float): java.util.Map[String, AnyRef] = {
+    val minimal = new java.util.HashMap[String, AnyRef]()
+    minimal.put(JsonKey.USER_ID, userId)
+    minimal.put(JsonKey.COURSE_ID, inputContent.get(JsonKey.COURSE_ID))
+    minimal.put(JsonKey.BATCH_ID, inputContent.get(JsonKey.BATCH_ID))
+    minimal.put(JsonKey.CONTENT_ID, inputContent.get(JsonKey.CONTENT_ID))
+    minimal.put(JsonKey.LANGUAGE, inputContent.get(JsonKey.LANGUAGE))
+    minimal.put(JsonKey.STATUS, existingContent.get(JsonKey.STATUS))
+    val inputAccessTime = parseDate(inputContent.getOrDefault(JsonKey.LAST_ACCESS_TIME, "").asInstanceOf[String])
+    val existingAccessTime = parseDate(existingContent.get(JsonKey.LAST_ACCESS_TIME).asInstanceOf[Date])
+    minimal.put(JsonKey.LAST_ACCESS_TIME, compareTime(existingAccessTime, inputAccessTime))
+    minimal.put(JsonKey.LAST_UPDATED_TIME, ProjectUtil.getTimeStamp)
+    minimal.put(PROGRESS_DETAILS_COLUMN, mergeBestScoreIntoProgressDetails(existingContent.get(PROGRESS_DETAILS_COLUMN).asInstanceOf[String], bestScore))
+    CassandraUtil.changeCassandraColumnMapping(minimal)
+  }
+
+  /** The `{bestScore, currentScore, minimumPassPercentage}` value for additionalproperties[assessmentId]. */
+  private def buildEnrolmentAssessmentEntry(incomingScores: java.util.Map[String, AnyRef], bestScore: Float): java.util.Map[String, AnyRef] = {
+    val entry = new java.util.HashMap[String, AnyRef]()
+    entry.put(JsonKey.BEST_SCORE, bestScore.asInstanceOf[AnyRef])
+    Option(incomingScores.get(CURRENT_SCORE_KEY)).foreach(v => entry.put(CURRENT_SCORE_KEY, v))
+    Option(incomingScores.get(MINIMUM_PASS_PERCENTAGE_KEY)).foreach(v => entry.put(MINIMUM_PASS_PERCENTAGE_KEY, v))
+    entry
+  }
+
+  /** bestScore-aware consumption flow. Runs only for BEST_SCORE_CATEGORY_CONFIG categories.
+   *   - completed + stored bestScore wins: short-circuit, no writes.
+   *   - completed + incoming wins: minimal content-consumption write + the pre-change enrolment
+   *     flow (Kafka push, updateRecordV2) + surgical additionalproperties[assessmentId] write.
+   *   - not completed: normal processContentConsumption flow + the two bestScore side-effects,
+   *     gated on there actually being a bestScore to track. */
+  private def processBestScoreAwareConsumption(requestContext: RequestContext, inputContent: java.util.Map[String, AnyRef],
+                                                existingContent: java.util.Map[String, AnyRef], incomingAdditionalProperties: java.util.Map[String, AnyRef],
+                                                userId: String, courseId: String, batchId: String, contentId: String, language: String): Unit = {
+    val storedBestScore = readStoredBestScore(existingContent)
+    val incomingAssessmentOpt = extractIncomingAssessment(incomingAdditionalProperties)
+    val incomingBestScore = incomingAssessmentOpt.flatMap(e => Option(e._2.get(CURRENT_SCORE_KEY)).map(_.asInstanceOf[Number].floatValue())).getOrElse(0.0f)
+    val mergedBestScore = Math.max(storedBestScore, incomingBestScore)
+    val hasBestScore = mergedBestScore > 0
+    val existingContentStatus = Option(existingContent.get(JsonKey.STATUS).asInstanceOf[Number]).map(_.intValue()).getOrElse(0)
+    val isAlreadyCompleted = existingContentStatus == COMPLETED_STATUS
+    val assessmentId = incomingAssessmentOpt.map(_._1).getOrElse("none")
+    val correlation = "userId: " + userId + ", courseId: " + courseId + ", batchId: " + batchId + ", contentId: " + contentId
+    logger.info(requestContext, "processBestScoreAwareConsumption: entry, " + correlation
+      + ", assessmentId: " + assessmentId + ", existingStatus: " + existingContentStatus
+      + ", storedBestScore: " + storedBestScore + ", incomingBestScore: " + incomingBestScore)
+
+    if (isAlreadyCompleted && incomingBestScore <= storedBestScore) {
+      logger.info(requestContext, "processBestScoreAwareConsumption: skip (completed, stored bestScore wins), " + correlation)
+      return
+    }
+
+    val updatedContent = if (isAlreadyCompleted) {
+      logger.info(requestContext, "processBestScoreAwareConsumption: path=bestScoreOnly (completed, incoming wins), " + correlation + ", newBestScore: " + mergedBestScore)
+      buildBestScoreOnlyUpdate(inputContent, userId, existingContent, mergedBestScore)
+    } else {
+      logger.info(requestContext, "processBestScoreAwareConsumption: path=normal, " + correlation + ", hasBestScore: " + hasBestScore + ", mergedBestScore: " + mergedBestScore)
+      val built = CassandraUtil.changeCassandraColumnMapping(processContentConsumption(inputContent, existingContent, userId))
+      if (hasBestScore) {
+        val baseProgressDetails = Option(built.get(PROGRESS_DETAILS_COLUMN).asInstanceOf[String])
+          .orElse(Option(existingContent.get(PROGRESS_DETAILS_COLUMN).asInstanceOf[String]))
+          .orNull
+        built.put(PROGRESS_DETAILS_COLUMN, mergeBestScoreIntoProgressDetails(baseProgressDetails, mergedBestScore))
+      }
+      built
+    }
+    val updatedContentList: List[java.util.Map[String, AnyRef]] = List(updatedContent)
+    val contentInfoMap = ContentCacheHandlerV2.getInstance().getContent(courseId)
+    val parentCollectionList = contentInfoMap.get(JsonKey.PARENT_COLLECTIONS).asInstanceOf[java.util.List[String]]
+    pushInstructionEvent(requestContext, userId, batchId, courseId, updatedContentList, contentInfoMap.get(JsonKey.PRIMARYCATEGORY).asInstanceOf[String], parentCollectionList, language)
+    cassandraOperation.batchInsertLogged(requestContext, consumptionDBInfo.getKeySpace, consumptionDBInfo.getTableName, updatedContentList)
+    val updateData = getLatestReadDetails(userId, batchId, updatedContentList.asInstanceOf[List[java.util.Map[String, AnyRef]]])
+    updateData._2.put(JsonKey.RECENT_LANGUAGE, language)
+    cassandraOperation.updateRecordV2(requestContext, enrolmentDBInfo.getKeySpace, enrolmentDBInfo.getTableName, updateData._1, updateData._2, true)
+    if (hasBestScore) writeEnrolmentAssessmentEntry(requestContext, updateData._1, incomingAssessmentOpt, mergedBestScore, correlation)
+  }
+
+  /** Single map-entry write on additionalproperties[assessmentId]; other entries untouched. */
+  private def writeEnrolmentAssessmentEntry(requestContext: RequestContext, enrolmentKey: java.util.Map[String, AnyRef],
+                                             incomingAssessmentOpt: Option[(String, java.util.Map[String, AnyRef])], bestScore: Float, correlation: String): Unit = {
+    incomingAssessmentOpt.foreach { case (assessmentId, scores) =>
+      val entry = buildEnrolmentAssessmentEntry(scores, bestScore)
+      logger.info(requestContext, "writeEnrolmentAssessmentEntry: " + correlation + ", assessmentId: " + assessmentId + ", bestScore: " + bestScore)
+      cassandraOperation.updateAddMapRecord(requestContext, enrolmentDBInfo.getKeySpace, enrolmentDBInfo.getTableName, enrolmentKey, ADDITIONAL_PROPERTIES_COLUMN, assessmentId, entry)
     }
   }
 }
