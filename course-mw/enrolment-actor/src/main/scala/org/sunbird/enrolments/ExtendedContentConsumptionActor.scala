@@ -14,7 +14,7 @@ import org.sunbird.common.util.JsonUtil
 import org.sunbird.helper.ServiceFactory
 import org.sunbird.kafka.client.{InstructionEventGenerator, KafkaClient}
 import org.sunbird.learner.constants.{CourseJsonKey, InstructionEvent}
-import org.sunbird.learner.util.{ContentCacheHandlerV2, ContentUtil, ExtendedUtil, Util}
+import org.sunbird.learner.util.{ContentCacheHandlerV2, ContentUtil, ExtendedUtil, UserEnrolmentCacheService, Util}
 
 import java.time.{ZoneId, ZonedDateTime}
 import java.util
@@ -440,6 +440,10 @@ class ExtendedContentConsumptionActor @Inject() extends BaseEnrolmentActor {
             inputContent.put(JsonKey.USER_ID, primaryUserId)
           val userId = inputContent.get(JsonKey.USER_ID).asInstanceOf[String]
           if (validUserIds.contains(userId)) {
+            // Redis when user_enrolment_cache_enabled is on, Cassandra otherwise (and on a cache miss).
+            val enrolment = UserEnrolmentCacheService.getInstance.getEnrolment(requestContext, userId, courseId, batchId)
+            if (null == enrolment || !java.lang.Boolean.TRUE.equals(enrolment.get(JsonKey.ACTIVE)))
+              ProjectCommonException.throwClientErrorException(ResponseCode.userNotEnrolledCourse, ResponseCode.userNotEnrolledCourse.getErrorMessage)
             val contentId = inputContent.get(JsonKey.CONTENT_ID).asInstanceOf[String]
             contentIds.add(contentId)
             val existingContents = getContentsConsumption(userId, courseId, contentIds, batchId, language, requestContext).groupBy(x => x.get("contentId").asInstanceOf[String]).map(e => e._1 -> e._2.toList.head).toMap
@@ -453,7 +457,7 @@ class ExtendedContentConsumptionActor @Inject() extends BaseEnrolmentActor {
             cassandraOperation.batchInsertLogged(requestContext, consumptionDBInfo.getKeySpace, consumptionDBInfo.getTableName, updatedContentList)
             val updateData = getLatestReadDetails(userId, batchId, updatedContentList.asInstanceOf[List[java.util.Map[String, AnyRef]]])
             updateData._2.put(JsonKey.RECENT_LANGUAGE, language)
-            cassandraOperation.updateRecordV2(requestContext, enrolmentDBInfo.getKeySpace, enrolmentDBInfo.getTableName, updateData._1, updateData._2, true)
+            cassandraOperation.updateRecordV2(requestContext, enrolmentDBInfo.getKeySpace, enrolmentDBInfo.getTableName, updateData._1, updateData._2, false)
           }
         }
       } else {
