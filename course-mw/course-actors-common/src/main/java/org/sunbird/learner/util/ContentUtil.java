@@ -205,6 +205,10 @@ public final class ContentUtil {
           put("response", response);
         }
       });
+      // HttpUtil returns "" for a non-200 response and has already logged it.
+      if (StringUtils.isBlank(response)) {
+        return resMap;
+      }
       Map<String, Object> data = mapper.readValue(response, Map.class);
       if (MapUtils.isNotEmpty(data)) {
         data = (Map<String, Object>) data.get(JsonKey.RESULT);

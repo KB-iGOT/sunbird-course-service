@@ -34,13 +34,17 @@ public class HttpUtil {
           throws UnirestException {
     long startTime = System.currentTimeMillis();
     HttpResponse<String> httpResponse = Unirest.get(requestURL).headers(headers).asString();
-    if(200 == httpResponse.getStatus()) {
+    int status = httpResponse.getStatus();
+    if(200 == status) {
       long stopTime = System.currentTimeMillis();
       long elapsedTime = stopTime - startTime;
       logger.info(null, "Time taken to execute the request for Url : " + requestURL + " is: " + elapsedTime);
       return httpResponse.getBody();
+    } else if (404 == status) {
+      logger.error(null, "Resource not found for request: " + requestURL + " :: response " + status, null);
+      return "";
     } else {
-      logger.error(null, "Error while calling request: " + requestURL + " :: response " + httpResponse.getStatus() + " :: " + httpResponse.getBody(), null);
+      logger.error(null, "Error while calling request: " + requestURL + " :: response " + status, null);
       return "";
     }
   }
