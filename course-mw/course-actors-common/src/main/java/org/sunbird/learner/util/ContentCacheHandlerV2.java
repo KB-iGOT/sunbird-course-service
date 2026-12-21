@@ -238,7 +238,7 @@ public class ContentCacheHandlerV2 {
     }
 
     public Map<String, Object> getExternalContent(String id) throws Exception {
-        Map<String, Object> content = contentCache.getIfPresent(id);
+        Map<String, Object> content = unwrapExternalContent(contentCache.getIfPresent(id));
         if (content != null) return content;
 
         Map<String, Object> fetched = ContentUtil.getAllExternalContent(
@@ -252,6 +252,21 @@ public class ContentCacheHandlerV2 {
             return data;
         }
         return null;
+    }
+
+    /**
+     * contentCache refreshes every id through loadFresh, which reads Redis first. For an ext_ id Redis holds
+     * the CIOS read response wrapped as {"content": {...}}, so after a refresh the cached value is that wrapper
+     * instead of the flat CIOS map getExternalContent put there, and callers lose duration, isActive, name etc.
+     * Returns the inner map for the wrapper, and the value unchanged otherwise (flat map or null).
+     */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> unwrapExternalContent(Map<String, Object> content) {
+        if (content != null && !content.containsKey(JsonKey.CONTENT_ID)
+                && content.get(JsonKey.CONTENT) instanceof Map) {
+            return (Map<String, Object>) content.get(JsonKey.CONTENT);
+        }
+        return content;
     }
 
     public Map<String, Object> getAdminContent(String id) throws Exception {
