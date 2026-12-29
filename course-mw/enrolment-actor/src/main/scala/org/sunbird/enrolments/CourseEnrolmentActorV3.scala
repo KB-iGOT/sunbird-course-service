@@ -384,7 +384,7 @@ class CourseEnrolmentActorV3 @Inject()(implicit val  cacheUtil: RedisCacheUtil )
 
   def addExternalCourseDetails(activeEnrolments: java.util.List[java.util.Map[String, AnyRef]], isDetailsRequired: Boolean): java.util.List[java.util.Map[String, AnyRef]] = {
     activeEnrolments.filter(enrolment => isExternalCourseEligible(enrolment)).map(enrolment => {
-      val courseContent = getCourseContent(enrolment.get(JsonKey.COURSE_ID).asInstanceOf[String])
+      val courseContent = getExternalCourseContent(enrolment.get(JsonKey.COURSE_ID).asInstanceOf[String])
       enrolment.put(JsonKey.CONTENT, courseContent)
       enrolment
     }).toList.asJava
