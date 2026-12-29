@@ -171,3 +171,4 @@ POST      /v1/user/ngo/events/list	    @controllers.eventmanagement.EventControl
 POST      /v2/user/ngo/events/list	    @controllers.eventmanagement.EventController.getUserEnrolledEventsListBasedOnEventTypesNgo(request: play.mvc.Http.Request)
 GET      /v1/user/ngo/event	    @controllers.eventmanagement.EventController.getEnrolledEventNgo(request: play.mvc.Http.Request)
 PATCH    /v1/ngo/event/state/update    	@controllers.LearnerController.updateEventStateNgo(request: play.mvc.Http.Request)
+POST     /v2/ngo/event/enroll	    	    @controllers.eventmanagement.EventsController.enrollEventNgo(request: play.mvc.Http.Request)

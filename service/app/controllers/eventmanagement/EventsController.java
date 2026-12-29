@@ -59,4 +59,24 @@ public class EventsController extends BaseController {
                 getAllRequestHeaders(httpRequest),
                 httpRequest);
     }
+
+    public CompletionStage<Result> enrollEventNgo(Http.Request httpRequest) {
+        return handleRequest(eventsActor, "enrollEvent",
+                httpRequest.body().asJson(),
+                (request) -> {
+                    Request req = (Request) request;
+                    Map<String, String[]> queryParams = new HashMap<>(httpRequest.queryString());
+                    String courseId = req.getRequest().containsKey(JsonKey.EVENT_ID) ? JsonKey.EVENT_ID : JsonKey.COLLECTION_ID;
+                    String batchId = (String)req.getRequest().get(JsonKey.BATCH_ID);
+                    req.getRequest().put(JsonKey.EVENT_ID, req.getRequest().get(courseId));
+                    String userId = (String) req.getContext().getOrDefault(JsonKey.REQUESTED_FOR, req.getContext().get(JsonKey.REQUESTED_BY));
+                    validator.validateRequestedBy(userId);
+                    logger.info( ((Request) request).getRequestContext(), " EventsController : Request for enrollNgo received, UserId : "+  userId +", courseId : "+courseId + ", batchId:"+batchId);
+                    req.getRequest().put(JsonKey.USER_ID, userId);
+                    new CourseBatchRequestValidator().validateEventEnroll(req);
+                    return null;
+                },
+                getAllRequestHeaders(httpRequest),
+                httpRequest);
+    }
 }
