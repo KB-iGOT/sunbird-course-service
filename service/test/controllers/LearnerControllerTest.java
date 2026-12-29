@@ -34,8 +34,10 @@ public class LearnerControllerTest extends BaseApplicationTest {
   String USER_ID = "user-123";
   String CONTENT_ID = "content-123";
   String BATCH_ID = "batch-123";
+  String EVENT_ID = "event-123";
   String CONTENT_STATE_UPDATE_URL = "/v1/content/state/update";
   String CONTENT_STATE_READ_URL = "/v1/content/state/read";
+  String EVENT_STATE_UPDATE_NGO_URL = "/v1/ngo/event/state/update";
 
   @Before
   public void before() {
@@ -161,6 +163,25 @@ public class LearnerControllerTest extends BaseApplicationTest {
   }
 
   @Test
+  public void testUpdateEventStateNgoSuccess() {
+    JsonNode json = createEventStateUpdateRequest(EVENT_ID, BATCH_ID);
+    Http.RequestBuilder req =
+        new Http.RequestBuilder().uri(EVENT_STATE_UPDATE_NGO_URL).bodyJson(json).method("PATCH");
+    Result result = Helpers.route(application, req);
+    Assert.assertEquals(200, result.status());
+  }
+
+  @Test
+  public void testUpdateEventStateNgoFailureWithoutToken() {
+    PowerMockito.when(RequestInterceptor.verifyRequestData(Mockito.any())).thenReturn(JsonKey.ANONYMOUS);
+    JsonNode json = createEventStateUpdateRequest(EVENT_ID, BATCH_ID);
+    Http.RequestBuilder req =
+        new Http.RequestBuilder().uri(EVENT_STATE_UPDATE_NGO_URL).bodyJson(json).method("PATCH");
+    Result result = Helpers.route(application, req);
+    Assert.assertEquals(401, result.status());
+  }
+
+  @Test
   public void testPreflightAll() {
     Http.RequestBuilder req = new Http.RequestBuilder().uri("/abcall").method("OPTIONS");
     Result result = Helpers.route(application, req);
@@ -190,6 +211,17 @@ public class LearnerControllerTest extends BaseApplicationTest {
     innerMap.put("contents", list);
     innerMap.put("userId", USER_ID);
     innerMap.put("courseId", courseId);
+    requestMap.put(JsonKey.REQUEST, innerMap);
+    String data = mapToJson(requestMap);
+    JsonNode json = Json.parse(data);
+    return json;
+  }
+
+  private JsonNode createEventStateUpdateRequest(String eventId, String batchId) {
+    Map<String, Object> requestMap = new HashMap<>();
+    Map<String, Object> innerMap = new HashMap<>();
+    innerMap.put(JsonKey.EVENT_ID, eventId);
+    innerMap.put(JsonKey.BATCH_ID, batchId);
     requestMap.put(JsonKey.REQUEST, innerMap);
     String data = mapToJson(requestMap);
     JsonNode json = Json.parse(data);
